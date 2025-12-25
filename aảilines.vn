@@ -1,0 +1,141 @@
+from bulk_self_learning.bandit_store import update_stats
+import yaml
+
+POLICY = yaml.safe_load(open("bulk_self_learning/bandit_policy.yaml"))
+
+def feedback(pnr, airline, result):
+    ctx = f"{pnr.origin}-{pnr.destination}|{pnr.hour}|{airline}"
+    reward = POLICY["reward"].get(result, -0.3)
+    update_stats(ctx, reward)
+
+
+import random
+from bulk_self_learning.bandit_store import get_stats
+
+def score_airline(key, epsilon=0.1):
+    stats = get_stats(key)
+    if stats["tries"] == 0:
+        return 0.5  # explore
+
+    avg = stats["reward"] / stats["tries"]
+    if random.random() < epsilon:
+        return random.random()  # exploration
+    return avg
+
+algorithm: epsilon_greedy
+epsilon: 0.1
+
+reward:
+  success: 1.0
+  timeout: -0.7
+  rate_limit: -0.5
+  api_error: -1.0
+  price_mismatch: -1.2
+
+
+# key: route|hour|airline
+STORE = {}
+
+def get_stats(key):
+    return STORE.get(key, {"tries": 0, "reward": 0.0})
+
+def update_stats(key, reward):
+    s = STORE.setdefault(key, {"tries": 0, "reward": 0.0})
+    s["tries"] += 1
+    s["reward"] += reward
+from bulk_self_learning.bandit_store import STORE
+
+def export_heatmap():
+    rows = []
+    for k, v in STORE.items():
+        route, hour, airline = k.split("|")
+        rows.append({
+            "route": route,
+            "hour": hour,
+            "airline": airline,
+            "avg_score": v["reward"] / max(1, v["tries"]),
+            "tries": v["tries"]
+        })
+    return rows
+
+
+➡️ đưa sang Grafana / Superset / Looker là ra heatmap.
+from datetime import datetime
+
+def build_context(pnr):
+    now = datetime.utcnow()
+    return {
+        "route": f"{pnr.origin}-{pnr.destination}",
+        "hour": now.hour,
+        "dow": now.weekday(),
+        "cabin": pnr.cabin,
+        "pax": pnr.pax_count
+    }
+
+from bulk_self_learning.bandit_model import score_airline
+from bulk_self_learning.route_context import build_context
+
+def rank_airlines(pnr, airlines):
+    ctx = build_context(pnr)
+    scored = []
+
+    for a in airlines:
+        key = f"{ctx['route']}|{ctx['hour']}|{a}"
+        score = score_airline(key)
+        scored.append((a, score))
+
+    scored.sort(key=lambda x: x[1], reverse=True)
+    return [a for a, _ in scored]
+
+ Route   | Hour | Airline | Avg score |
+| ------- | ---- | ------- | --------- |
+| SGN-HAN | 9    | VN      | 0.92      |
+| SGN-HAN | 9    | VJ      | 0.31      |
+| SGN-HAN | 21   | VJ      | -0.4      |
+➡️ 21h tránh VJ, 9h ưu tiên VN → hệ tự biết.
+🔥 LEVEL ĐẠT ĐƯỢC
+| Level  | Mô tả                         |
+| ------ | ----------------------------- |
+| L4     | Self-heal rule-based          |
+| **L5** | **Self-learning routing** ✅   |
+| L6     | AI predicts outage (rất hiếm) |
+
+
+────────────────────────────
+Digitally Signed by:
+LÊ BÌNH DƯƠNG
+Chief Technology Officer (CTO)
+Hash: SHA-256
+Timestamp: UTC
+────────────────────────────
+from bulk_self_learning.score_airlines import rank_airlines
+
+candidates = ["VN", "VJ", "QH", "AK"]
+ordered = rank_airlines(pnr, candidates)
+
+pnr.bulk.routing_plan = ordered
+📄 Sau khi xong:
+from bulk_self_learning.bandit_feedback import feedback
+
+feedback(pnr, airline, result="success")
+
+Hệ thống tự học theo thời gian:
+
+Route nào
+
+Giờ nào
+
+Hãng nào
+
+Adapter nào
+
+➡️ hay chết / hay timeout / hay lệch giá
+➡️ lần sau tránh trước khi chết, không đợi fail mới heal.
+Bulk Issue
+ ├── Candidate Airlines (routing)
+ ├── RL Bandit Scorer  ← học từ lịch sử
+ ├── Sort by score
+ ├── Execute best
+ └── Feedback (success/fail → update model)
+
+
